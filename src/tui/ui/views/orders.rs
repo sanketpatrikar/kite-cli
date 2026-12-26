@@ -227,7 +227,17 @@ fn draw_orders_table(
         )],
     );
     let sym_w = layout.width(2);
-    let rows: Vec<Row> = listed()
+    let drawn_rows = TableRows {
+        // Nothing is highlighted once the selected order leaves the list,
+        // because the order keys act on no row until one is chosen.
+        selected: list.selected,
+        count: list.display.len(),
+        viewport: Some(list.viewport),
+    }
+    .visible(content_area);
+    let rows: Vec<Row> = list.display[drawn_rows.range()]
+        .iter()
+        .map(|&i| &orders[i])
         .map(|order| order_row(app, order, &fit, sym_w, hits))
         .collect();
 
@@ -246,20 +256,7 @@ fn draw_orders_table(
         .block(list.panel(&title));
 
     record_header_hits(hits, content_area, &fit, &layout, &cols, &targets);
-    selectable_table(
-        frame,
-        content_area,
-        table,
-        &layout,
-        TableRows {
-            // Nothing is highlighted once the selected order leaves the list,
-            // because the order keys act on no row until one is chosen.
-            selected: list.selected,
-            count: list.display.len(),
-            viewport: Some(list.viewport),
-        },
-        hits,
-    );
+    selectable_table(frame, content_area, table, &layout, drawn_rows, hits);
 }
 
 #[cfg(test)]

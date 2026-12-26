@@ -12,7 +12,8 @@ use std::ops::Range;
 
 /// Where one group is in the drawn table. `list` rows count what the cursor
 /// moves over; `drawn` rows count the headers too.
-struct Group {
+struct Group<'a> {
+    label: Option<&'a str>,
     list: usize,
     len: usize,
     /// The drawn row where the group starts: its header, if it has one.
@@ -24,44 +25,55 @@ struct Group {
 }
 
 #[derive(Default)]
-pub(super) struct GroupedRows {
-    rows: Vec<Row<'static>>,
-    groups: Vec<Group>,
+pub(super) struct GroupedRows<'a> {
+    count: usize,
+    groups: Vec<Group<'a>>,
     len: usize,
 }
 
-impl GroupedRows {
-    /// Adds a group. A closed one draws only its header.
-    pub(super) fn push(
-        &mut self,
-        header: Option<Row<'static>>,
-        open: bool,
-        members: impl ExactSizeIterator<Item = Row<'static>>,
-    ) {
-        let len = members.len();
-        let top = self.rows.len();
-        self.rows.extend(header);
+impl<'a> GroupedRows<'a> {
+    pub(super) fn push(&mut self, label: Option<&'a str>, open: bool, len: usize) {
+        let top = self.count;
+        let drawn = top + usize::from(label.is_some());
         self.groups.push(Group {
+            label,
             list: self.len,
             len,
             top,
-            drawn: self.rows.len(),
+            drawn,
             open,
         });
-        if open {
-            self.rows.extend(members);
-        }
+        self.count = drawn + if open { len } else { 0 };
         self.len += len;
     }
 
-    /// The number of drawn rows, headers included.
     pub(super) fn count(&self) -> usize {
-        self.rows.len()
+        self.count
     }
 
-    /// Takes the drawn rows. The groups stay, to place the cursor and clicks.
-    pub(super) fn take_rows(&mut self) -> Vec<Row<'static>> {
-        std::mem::take(&mut self.rows)
+    pub(super) fn visible(
+        &self,
+        range: Range<usize>,
+        header: impl Fn(&str, Range<usize>) -> Row<'static>,
+        member: impl Fn(usize) -> Row<'static>,
+    ) -> Vec<Row<'static>> {
+        let mut rows = Vec::with_capacity(range.len());
+        for group in &self.groups {
+            if group.top >= range.end {
+                break;
+            }
+            if let Some(label) = group.label
+                && range.contains(&group.top)
+            {
+                rows.push(header(label, group.list..group.list + group.len));
+            }
+            if group.open {
+                let start = group.drawn.max(range.start);
+                let end = (group.drawn + group.len).min(range.end);
+                rows.extend((start..end).map(|i| member(group.list + i - group.drawn)));
+            }
+        }
+        rows
     }
 
     /// The drawn row of list row `selected`: its header in a closed group.
@@ -138,4 +150,30 @@ pub(super) fn header_cell(
         Span::styled(count, format::dim()),
     ]))
     .column_span(span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_visible_headers_and_members_are_formatted() {
+        let mut groups = GroupedRows::default();
+        groups.push(Some("first"), true, 500);
+        groups.push(Some("closed"), false, 100);
+        groups.push(Some("last"), true, 500);
+        let rows = groups.visible(
+            500..504,
+            |label, members| Row::new([format!("{label} {}", members.len())]),
+            |i| Row::new([i.to_string()]),
+        );
+        assert_eq!(
+            rows,
+            ["499", "closed 100", "last 500", "600"].map(|text| Row::new([text]))
+        );
+        let viewport = Shared::new(503);
+        assert_eq!(groups.cursor(550, &viewport), Some(501));
+        assert_eq!(groups.cursor(600, &viewport), Some(503));
+        assert_eq!(viewport.get(), 502);
+    }
 }

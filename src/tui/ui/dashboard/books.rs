@@ -1,6 +1,7 @@
 use super::signed_inr;
 use crate::tui::app::App;
 use crate::tui::data::Position;
+use crate::tui::ui::window::Window;
 
 use crate::tui::format;
 use crate::tui::ui::columns::{
@@ -12,7 +13,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use ratatui::widgets::{Cell, HighlightSpacing, Row, Table, TableState};
+use ratatui::widgets::{Cell, HighlightSpacing, Row, Table};
 
 fn book_rows_hit(body: Rect, count: usize, offset: usize) -> Option<Rect> {
     let visible = u16::try_from(count.saturating_sub(offset)).unwrap_or(u16::MAX);
@@ -59,7 +60,7 @@ fn position_panel_row(
     position: &Position,
     fit: &columns::ColumnFit,
     sym_w: u16,
-) -> (Row<'static>, f64) {
+) -> Row<'static> {
     let live = app.live_ltp(position.instrument_token);
     let ltp = live.unwrap_or(position.last_price);
     let pnl = crate::tui::data::position_live_pnl(position, live);
@@ -69,7 +70,7 @@ fn position_panel_row(
     } else {
         Style::default()
     };
-    let row = fit_row(
+    fit_row(
         fit,
         &[
             &|| {
@@ -111,8 +112,7 @@ fn position_panel_row(
                 )
             },
         ],
-    );
-    (row, pnl)
+    )
 }
 
 pub(in crate::tui::ui) fn draw_positions_panel(
@@ -126,6 +126,9 @@ pub(in crate::tui::ui) fn draw_positions_panel(
     let block = ui::focus_panel(format!("Positions ({count})"), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
 
     let Some(positions) = positions.filter(|p| !p.is_empty()) else {
         let headline = if app.positions.is_none() {
@@ -151,15 +154,20 @@ pub(in crate::tui::ui) fn draw_positions_panel(
             PANEL_SYM_MAX,
         )],
     );
-    let mut total_pnl = 0.0;
-    let rows: Vec<Row> = positions
+    let viewport = app.books.overview_positions.viewport();
+    let selected = focused.then(|| app.overview_positions_row());
+    let mut window = Window::new(
+        count,
+        viewport.get(),
+        selected,
+        inner.height.saturating_sub(3),
+    );
+    let total_pnl = positions.iter().fold(0.0, |sum, position| {
+        sum + crate::tui::data::position_live_pnl(position, app.live_ltp(position.instrument_token))
+    });
+    let rows = positions[window.range.clone()]
         .iter()
-        .map(|position| {
-            let (row, pnl) = position_panel_row(app, position, &fit, layout.width(0));
-            total_pnl += pnl;
-            row
-        })
-        .collect();
+        .map(|position| position_panel_row(app, position, &fit, layout.width(0)));
 
     let footer = fit_row(
         &fit,
@@ -191,13 +199,8 @@ pub(in crate::tui::ui) fn draw_positions_panel(
         .highlight_symbol(layout.highlight_symbol())
         .highlight_spacing(HighlightSpacing::Always);
 
-    let viewport = app.books.overview_positions.viewport();
-    let mut state = TableState::default().with_offset(viewport.get());
-    if focused && count > 0 {
-        state.select(Some(app.overview_positions_row().min(count - 1)));
-    }
-    frame.render_stateful_widget(table, inner, &mut state);
-    viewport.set(state.offset());
+    frame.render_stateful_widget(table, inner, &mut window.state);
+    viewport.set(window.offset());
 
     let body = Rect {
         x: inner.x,
@@ -205,12 +208,12 @@ pub(in crate::tui::ui) fn draw_positions_panel(
         width: inner.width,
         height: inner.height.saturating_sub(3),
     };
-    if let Some(rows) = book_rows_hit(body, count, state.offset()) {
+    if let Some(rows) = book_rows_hit(body, count, window.offset()) {
         app.hit.borrow_mut().push(
             rows,
             HitAction::Rows {
                 list: HitList::Pane(PaneId::OverviewPositions),
-                offset: state.offset(),
+                offset: window.offset(),
             },
         );
     }
@@ -301,6 +304,9 @@ pub(in crate::tui::ui) fn draw_holdings_panel(
     let block = ui::focus_panel(format!("Holdings ({count})"), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
 
     let Some(holdings) = holdings.filter(|_| count > 0) else {
         if let (None, Some(error)) = (&app.holdings, &app.holdings_error) {
@@ -338,7 +344,15 @@ pub(in crate::tui::ui) fn draw_holdings_panel(
         )],
     );
     let sym_w = layout.width(0);
-    let rows: Vec<Row> = order
+    let viewport = app.books.overview_holdings.viewport();
+    let selected = focused.then(|| app.overview_holdings_row(&order));
+    let mut window = Window::new(
+        count,
+        viewport.get(),
+        selected,
+        inner.height.saturating_sub(1),
+    );
+    let rows: Vec<Row> = order[window.range.clone()]
         .iter()
         .map(|&i| holding_row(app, &holdings[i], &fit, sym_w))
         .collect();
@@ -350,13 +364,8 @@ pub(in crate::tui::ui) fn draw_holdings_panel(
         .highlight_symbol(layout.highlight_symbol())
         .highlight_spacing(HighlightSpacing::Always);
 
-    let viewport = app.books.overview_holdings.viewport();
-    let mut state = TableState::default().with_offset(viewport.get());
-    if focused {
-        state.select(Some(app.overview_holdings_row(&order).min(count - 1)));
-    }
-    frame.render_stateful_widget(table, inner, &mut state);
-    viewport.set(state.offset());
+    frame.render_stateful_widget(table, inner, &mut window.state);
+    viewport.set(window.offset());
 
     let body = Rect {
         x: inner.x,
@@ -364,12 +373,12 @@ pub(in crate::tui::ui) fn draw_holdings_panel(
         width: inner.width,
         height: inner.height.saturating_sub(1),
     };
-    if let Some(rows) = book_rows_hit(body, count, state.offset()) {
+    if let Some(rows) = book_rows_hit(body, count, window.offset()) {
         app.hit.borrow_mut().push(
             rows,
             HitAction::Rows {
                 list: HitList::Pane(PaneId::OverviewHoldings),
-                offset: state.offset(),
+                offset: window.offset(),
             },
         );
     }

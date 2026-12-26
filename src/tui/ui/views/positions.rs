@@ -262,31 +262,6 @@ fn group_row(
     Row::new(cells)
 }
 
-/// The table's rows: every position in `display` order, with a header above
-/// each group while the table is grouped.
-fn grouped_rows(
-    app: &App,
-    positions: &[Position],
-    display: &[usize],
-    fit: &columns::ColumnFit,
-    layout: &columns::TableLayout,
-) -> GroupedRows {
-    let sym_w = layout.width(0);
-    let mut rows = GroupedRows::default();
-    let groups = &app.position_groups;
-    let open = !app.positions_collapsed();
-    for members in display.chunk_by(|&a, &b| groups.of(a) == groups.of(b)) {
-        let header = groups
-            .of(members[0])
-            .map(|group| group_row(app, groups.label(group), positions, members, fit, layout));
-        let members = members
-            .iter()
-            .map(|&i| position_row(app, &positions[i], fit, sym_w));
-        rows.push(header, open, members);
-    }
-    rows
-}
-
 pub fn draw_positions_pane(
     frame: &mut Frame,
     area: Rect,
@@ -332,7 +307,13 @@ pub fn draw_positions_pane(
             POS_SYM_MAX,
         )],
     );
-    let mut rows = grouped_rows(app, positions, list.display, &fit, &layout);
+    let mut rows = GroupedRows::default();
+    let groups = &app.position_groups;
+    let open = !app.positions_collapsed();
+    for members in list.display.chunk_by(|&a, &b| groups.of(a) == groups.of(b)) {
+        let label = groups.of(members[0]).map(|group| groups.label(group));
+        rows.push(label, open, members.len());
+    }
     let selected = list
         .selected
         .and_then(|selected| rows.cursor(selected, list.viewport));
@@ -344,23 +325,24 @@ pub fn draw_positions_pane(
         |label| format!("Positions · {label}"),
     );
     let title = sorted_title(&name, list.sort.label(), marked);
-    let table = Table::new(rows.take_rows(), fit_constraints(&fit, &layout))
+    let drawn_rows = TableRows {
+        selected,
+        count,
+        viewport: Some(list.viewport),
+    }
+    .visible(table_area);
+    let visible = rows.visible(
+        drawn_rows.range(),
+        |label, members| group_row(app, label, positions, &list.display[members], &fit, &layout),
+        |i| position_row(app, &positions[list.display[i]], &fit, layout.width(0)),
+    );
+    let table = Table::new(visible, fit_constraints(&fit, &layout))
         .header(header)
         .column_spacing(layout.spacing)
         .block(list.panel(&title));
 
     record_header_hits(hits, table_area, &fit, &layout, &cols, &targets);
-    let drawn = draw_table(
-        frame,
-        table_area,
-        table,
-        &layout,
-        TableRows {
-            selected,
-            count,
-            viewport: Some(list.viewport),
-        },
-    );
+    let drawn = draw_table(frame, table_area, table, &layout, drawn_rows);
     if let Some((rect, offset)) = drawn {
         rows.push_hits(hits, rect, offset);
     }

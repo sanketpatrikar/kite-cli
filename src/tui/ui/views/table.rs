@@ -1,3 +1,4 @@
+use super::super::window::Window;
 use crate::tui::app::SortTarget;
 use crate::tui::data::BookTotals;
 use crate::tui::format;
@@ -76,12 +77,12 @@ pub(super) fn sorted_title(title: &str, sort: &str, marked: bool) -> String {
     }
 }
 
-pub(super) fn selectable_table(
+pub(super) fn selectable_table<'a>(
     frame: &mut Frame,
     area: Rect,
     table: Table<'static>,
     layout: &columns::TableLayout,
-    rows: TableRows<'_>,
+    rows: impl Into<DrawRows<'a>>,
     hits: &PaneHits<'_>,
 ) {
     if let Some((rect, offset)) = draw_table(frame, area, table, layout, rows) {
@@ -90,34 +91,31 @@ pub(super) fn selectable_table(
 }
 
 /// Draws the table and returns where its rows are and the first one drawn.
-pub(super) fn draw_table(
+pub(super) fn draw_table<'a>(
     frame: &mut Frame,
     area: Rect,
     table: Table<'static>,
     layout: &columns::TableLayout,
-    rows: TableRows<'_>,
+    rows: impl Into<DrawRows<'a>>,
 ) -> Option<(Rect, usize)> {
-    let mut state = TableState::default().with_offset(rows.offset());
-    if rows.count > 0 {
-        state.select(rows.selected.map(|row| row.min(rows.count - 1)));
-    }
+    let DrawRows { rows, mut window } = rows.into();
     frame.render_stateful_widget(
         table
             .row_highlight_style(format::selection_style())
             .highlight_spacing(HighlightSpacing::Always)
             .highlight_symbol(layout.highlight_symbol()),
         area,
-        &mut state,
+        &mut window.state,
     );
-    rows.store_offset(state.offset());
-    let drawn = u16::try_from(rows.count.saturating_sub(state.offset())).unwrap_or(u16::MAX);
+    rows.store_offset(window.offset());
+    let drawn = u16::try_from(rows.count.saturating_sub(window.offset())).unwrap_or(u16::MAX);
     let hit_rect = Rect {
         x: area.x,
         y: area.y.saturating_add(2),
         width: area.width,
         height: area.height.saturating_sub(3).min(drawn),
     };
-    (!hit_rect.is_empty()).then_some((hit_rect, state.offset()))
+    (!hit_rect.is_empty()).then_some((hit_rect, window.offset()))
 }
 
 #[derive(Clone, Copy)]
@@ -127,7 +125,49 @@ pub(super) struct TableRows<'a> {
     pub(super) viewport: Option<&'a std::cell::Cell<usize>>,
 }
 
-impl TableRows<'_> {
+pub(super) struct DrawRows<'a> {
+    rows: TableRows<'a>,
+    window: Window,
+}
+
+impl DrawRows<'_> {
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.window.range.clone()
+    }
+}
+
+impl<'a> From<TableRows<'a>> for DrawRows<'a> {
+    fn from(rows: TableRows<'a>) -> Self {
+        let mut state = TableState::default().with_offset(rows.offset());
+        if rows.count > 0 {
+            state.select(rows.selected.map(|row| row.min(rows.count - 1)));
+        }
+        Self {
+            rows,
+            window: Window {
+                range: 0..rows.count,
+                state,
+            },
+        }
+    }
+}
+
+impl<'a> TableRows<'a> {
+    pub fn visible(self, area: Rect) -> DrawRows<'a> {
+        // select(None) resets the offset on these panes. Empty blocks
+        // leave the state untouched, including a saved scroll position.
+        if area.width <= 2 || area.height <= 2 {
+            let mut empty = DrawRows::from(self);
+            empty.window.range = 0..0;
+            return empty;
+        }
+        let offset = self.selected.map_or(0, |_| self.offset());
+        DrawRows {
+            rows: self,
+            window: Window::new(self.count, offset, self.selected, area.height - 3),
+        }
+    }
+
     fn offset(&self) -> usize {
         self.viewport.map_or(0, std::cell::Cell::get)
     }

@@ -13,6 +13,7 @@ mod panels;
 mod text;
 mod toast;
 mod views;
+mod window;
 
 use crate::tui::app::App;
 pub use crate::tui::form::{ControlIntent, ModalField};

@@ -608,3 +608,42 @@ fn tick_replay() {
         }
     }
 }
+
+#[test]
+#[ignore = "timing harness; run explicitly with --release --ignored --nocapture"]
+fn portfolio_scaling() {
+    for count in [20, 200, 500, 1000] {
+        let mut app = replay_app(Preset::Portfolio);
+        app.positions.as_mut().unwrap().net = (0..count)
+            .map(|n| {
+                position(
+                    format!("EQ{n:04}"),
+                    "NSE",
+                    equity(n),
+                    "MIS",
+                    10000,
+                    f64::from(n),
+                )
+            })
+            .collect();
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        for selected in [0, count - 1] {
+            app.set_selection(usize::try_from(selected).unwrap());
+            let mut samples = Vec::new();
+            for round in 0..11 {
+                let start = Instant::now();
+                for _ in 0..20 {
+                    terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
+                }
+                if round >= 2 {
+                    samples.push(start.elapsed() / 20);
+                }
+            }
+            samples.sort_unstable();
+            println!(
+                "portfolio rows={count} selected={selected} median={:?}",
+                samples[4]
+            );
+        }
+    }
+}

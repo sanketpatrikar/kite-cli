@@ -358,7 +358,13 @@ pub fn draw_alerts_pane(
     );
 
     let display = list.display;
-    let rows: Vec<Row> = display
+    let drawn_rows = TableRows {
+        selected: list.selected,
+        count: display.len(),
+        viewport: Some(list.viewport),
+    }
+    .visible(table_area);
+    let rows: Vec<Row> = display[drawn_rows.range()]
         .iter()
         .map(|&i| alert_row(app, &alerts[i], &fit, &layout))
         .collect();
@@ -372,18 +378,7 @@ pub fn draw_alerts_pane(
         .block(list.panel(&title));
 
     record_header_hits(hits, table_area, &fit, &layout, &cols, &targets);
-    selectable_table(
-        frame,
-        table_area,
-        table,
-        &layout,
-        TableRows {
-            selected: list.selected,
-            count: alerts.len(),
-            viewport: Some(list.viewport),
-        },
-        hits,
-    );
+    selectable_table(frame, table_area, table, &layout, drawn_rows, hits);
 
     if let (Some(detail_area), Some(alert)) = (detail_area, detail_alert) {
         draw_alert_detail(frame, detail_area, alert);

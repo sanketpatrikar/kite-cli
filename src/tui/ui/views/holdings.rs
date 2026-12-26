@@ -144,7 +144,13 @@ pub fn draw_holdings_pane(
         )],
     );
     let sym_w = layout.width(0);
-    let (rows, totals) = holdings_rows(app, &holdings, &fit, sym_w);
+    let drawn_rows = TableRows {
+        selected: list.selected,
+        count: holdings.len(),
+        viewport: Some(list.viewport),
+    }
+    .visible(content_area);
+    let (rows, totals) = holdings_rows(app, &holdings, &fit, sym_w, drawn_rows.range());
     let (header, marked) = columns::fit_header_sorted(
         &fit,
         &layout,
@@ -163,18 +169,7 @@ pub fn draw_holdings_pane(
         .block(block);
 
     record_header_hits(hits, content_area, &fit, &layout, &cols, &targets);
-    selectable_table(
-        frame,
-        content_area,
-        table,
-        &layout,
-        TableRows {
-            selected: list.selected,
-            count: holdings.len(),
-            viewport: Some(list.viewport),
-        },
-        hits,
-    );
+    selectable_table(frame, content_area, table, &layout, drawn_rows, hits);
     if let Some(chart_area) = chart_area {
         draw_chart_panel(
             frame,
@@ -194,12 +189,17 @@ fn holdings_rows(
     holdings: &[Cow<'_, Holding>],
     fit: &columns::ColumnFit,
     sym_w: u16,
+    range: std::ops::Range<usize>,
 ) -> (Vec<ratatui::widgets::Row<'static>>, BookTotals) {
     let mut totals = BookTotals::default();
-    let mut rows = Vec::with_capacity(holdings.len());
-    for holding in holdings {
-        let qty = crate::tui::data::holding_total_quantity(holding);
+    let mut rows = Vec::with_capacity(range.len());
+    for (index, holding) in holdings.iter().enumerate() {
         let ltp = holding_ltp(app, holding);
+        let has_pnl = totals.add_holding(holding, Some(ltp));
+        if !range.contains(&index) {
+            continue;
+        }
+        let qty = crate::tui::data::holding_total_quantity(holding);
         #[expect(
             clippy::cast_precision_loss,
             reason = "holding value is display-only f64 arithmetic"
@@ -212,7 +212,7 @@ fn holdings_rows(
         } else {
             None
         };
-        let has_pnl = totals.add_holding(holding, Some(ltp));
+
         rows.push(fit_row(
             fit,
             &[

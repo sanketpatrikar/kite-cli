@@ -294,47 +294,47 @@ fn draw_watch_table(
     let sym_w = layout.width(0);
 
     let mut rows = GroupedRows::default();
-    let mut first = 0;
     for members in input.rows.chunk_by(|a, b| a.group == b.group) {
-        let header = input.watch.group_label(&members[0].group).map(|label| {
-            let columns = 0..WATCH_COLS.len();
-            Row::new([header_cell(
-                "",
-                label,
-                members.len(),
-                columns,
-                &fit,
-                &layout,
-            )])
-        });
-        let items = members.iter().enumerate().map(|(i, item)| {
-            let (label, bell) = &labels[first + i];
-            watch_row(app, item, ticks[first + i], &fit, || {
-                watch_symbol_cell(label, *bell, sym_w)
-            })
-        });
-        rows.push(header, true, items);
-        first += members.len();
+        rows.push(
+            input.watch.group_label(&members[0].group),
+            true,
+            members.len(),
+        );
     }
 
     let selected = rows.cursor(input.selected, input.viewport);
     let count = rows.count();
-    let table = Table::new(rows.take_rows(), fit_constraints(&fit, &layout))
+    let drawn_rows = TableRows {
+        selected,
+        count,
+        viewport: Some(input.viewport),
+    }
+    .visible(area);
+    let visible = rows.visible(
+        drawn_rows.range(),
+        |label, members| {
+            Row::new([header_cell(
+                "",
+                label,
+                members.len(),
+                0..WATCH_COLS.len(),
+                &fit,
+                &layout,
+            )])
+        },
+        |i| {
+            let (label, bell) = &labels[i];
+            watch_row(app, &input.rows[i], ticks[i], &fit, || {
+                watch_symbol_cell(label, *bell, sym_w)
+            })
+        },
+    );
+    let table = Table::new(visible, fit_constraints(&fit, &layout))
         .header(fit_header(&fit, &WATCH_LABELS))
         .column_spacing(layout.spacing)
         .block(ui::focus_panel(watchlist_title(input.watch), input.focused));
 
-    let drawn = draw_table(
-        frame,
-        area,
-        table,
-        &layout,
-        TableRows {
-            selected,
-            count,
-            viewport: Some(input.viewport),
-        },
-    );
+    let drawn = draw_table(frame, area, table, &layout, drawn_rows);
     if let Some((rect, offset)) = drawn {
         rows.push_hits(hits, rect, offset);
     }
