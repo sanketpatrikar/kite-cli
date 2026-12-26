@@ -349,14 +349,11 @@ where
     B::Error: Send + Sync + 'static,
 {
     loop {
+        let deadline = tokio::time::Instant::now() + event::FRAME_INTERVAL;
         terminal.draw(|frame| ui::draw(frame, app))?;
 
-        let Some(event) = events.recv().await else {
+        if !event::receive_frame(events, deadline, |event| app.on_event(event)).await {
             return Ok(SessionExit::Quit);
-        };
-        app.on_event(event);
-        while let Ok(event) = events.try_recv() {
-            app.on_event(event);
         }
 
         if app.should_quit {

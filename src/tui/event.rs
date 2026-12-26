@@ -22,6 +22,58 @@ pub enum AppEvent {
     Session(SessionChange),
 }
 
+pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Wait indefinitely when idle. Only mouse motion and quote packets can
+/// delay a redraw. Apply every packet in order (trails and candles need
+/// intermediate prices), and flush the final hover before any other event.
+pub(super) async fn receive_frame(
+    events: &mut mpsc::Receiver<AppEvent>,
+    deadline: tokio::time::Instant,
+    mut apply: impl FnMut(AppEvent),
+) -> bool {
+    let Some(mut event) = events.recv().await else {
+        return false;
+    };
+    let mut motion = None;
+    loop {
+        // Drain the current queue together, including queued confirmations.
+        // A producer refilling the channel cannot extend this batch forever.
+        let mut immediate = false;
+        let queued = events.len();
+        let pending = std::iter::from_fn(|| events.try_recv().ok()).take(queued);
+        for event in std::iter::once(event).chain(pending) {
+            match event {
+                AppEvent::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
+                    motion = Some(mouse);
+                }
+                other => {
+                    if let Some(mouse) = motion.take() {
+                        apply(AppEvent::Mouse(mouse));
+                    }
+                    immediate |= !matches!(other, AppEvent::Ws(TickerEvent::Ticks(_)));
+                    apply(other);
+                }
+            }
+        }
+        if immediate || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => break,
+            next = events.recv() => match next {
+                Some(next) => event = next,
+                None => break,
+            },
+        }
+    }
+    if let Some(mouse) = motion {
+        apply(AppEvent::Mouse(mouse));
+    }
+    true
+}
+
 /// How the saved session changed under a running TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionChange {
@@ -168,6 +220,87 @@ mod tests {
     use crate::cli::Cli;
     use clap::Parser;
     use std::time::Duration;
+
+    fn moved(column: u16) -> AppEvent {
+        AppEvent::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Moved,
+            column,
+            row: 2,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn motion_flushes_before_discrete_input_without_waiting() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        for event in [
+            moved(1),
+            moved(2),
+            AppEvent::Resize,
+            moved(3),
+            AppEvent::Shutdown,
+        ] {
+            tx.try_send(event).unwrap();
+        }
+        let start = tokio::time::Instant::now();
+        let mut seen = Vec::new();
+        super::receive_frame(&mut rx, start + super::FRAME_INTERVAL, |e| seen.push(e)).await;
+        assert_eq!(start, tokio::time::Instant::now());
+        assert!(matches!(seen.as_slice(),
+            [AppEvent::Mouse(a), AppEvent::Resize, AppEvent::Mouse(b), AppEvent::Shutdown]
+                if (a.column, b.column) == (2, 3)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sustained_streams_are_paced_and_flush_the_last_event() {
+        use kiteconnect::ticker::TickerEvent;
+        use tokio::time::Instant;
+        for (motion, interval) in [
+            (true, Duration::ZERO),
+            (true, super::FRAME_INTERVAL),
+            (false, Duration::ZERO),
+            (false, super::FRAME_INTERVAL),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+            let producer = tokio::spawn(async move {
+                for i in 1..=2000 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    let event = if motion {
+                        moved(i)
+                    } else {
+                        AppEvent::Ws(TickerEvent::Ticks(vec![]))
+                    };
+                    tx.send(event).await.unwrap();
+                }
+                // Leave the channel open through the trailing frame.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            });
+            let mut draws = 1;
+            let mut ticks = 0;
+            let mut last = 0;
+            while super::receive_frame(&mut rx, Instant::now() + interval, |event| match event {
+                AppEvent::Mouse(mouse) => last = mouse.column,
+                AppEvent::Ws(TickerEvent::Ticks(_)) => ticks += 1,
+                _ => unreachable!(),
+            })
+            .await
+            {
+                draws += 1;
+            }
+            producer.await.unwrap();
+            println!("motion={motion} interval={interval:?} events=2000 draws={draws}");
+            if interval.is_zero() {
+                assert_eq!(draws, 2001);
+            } else {
+                assert!((126..=127).contains(&draws));
+            }
+            if motion {
+                assert_eq!(last, 2000);
+            } else {
+                assert_eq!(ticks, 2000);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn the_session_watch_reports_a_cleared_or_replaced_token() {
