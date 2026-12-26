@@ -17,37 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         trial: [1, 2, 3]
-        tool: [audit, zigbuild]
+        tool: [zigbuild]
         method: [source, prebuilt]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - name: Install cargo-audit from source
-        if: matrix.tool == 'audit' && matrix.method == 'source'
-        run: |
-          start=$(date +%s%N)
-          cargo install cargo-audit --version 0.23.0 --locked
-          echo "install_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
-      - name: Install cargo-audit from archive
-        if: matrix.tool == 'audit' && matrix.method == 'prebuilt'
-        run: |
-          start=$(date +%s%N)
-          cd "$RUNNER_TEMP"
-          tool=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
-          curl --fail --location --silent --show-error --retry 3 \
-            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz" -o cargo-audit.tgz
-          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  cargo-audit.tgz' | sha256sum --check
-          tar -xf cargo-audit.tgz "$tool/cargo-audit"
-          "$tool/cargo-audit" --version
-          echo "$RUNNER_TEMP/$tool" >> "$GITHUB_PATH"
-          echo "install_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
-      - name: Verify and run audit
-        if: matrix.tool == 'audit'
-        run: |
-          cargo audit --version | grep -F '0.23.0'
-          cargo audit
       - name: Install cargo-zigbuild from source
         if: matrix.tool == 'zigbuild' && matrix.method == 'source'
         run: |
@@ -70,7 +46,7 @@ jobs:
       - name: Check Linux toolchain without building Kite
         if: matrix.tool == 'zigbuild'
         run: |
-          cargo zigbuild --version | grep -F '0.23.4'
+          cargo-zigbuild --version | grep -F '0.23.4'
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           curl --fail --location --silent --show-error \
             https://ziglang.org/download/0.15.1/zig-x86_64-linux-0.15.1.tar.xz -o zig.tar.xz
