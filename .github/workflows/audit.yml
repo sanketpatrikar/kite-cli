@@ -20,5 +20,14 @@ jobs:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
-      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Install pinned cargo-audit
+        run: |
+          cd "$RUNNER_TEMP"
+          tool=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl --fail --location --silent --show-error --retry 3 \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$tool.tgz" -o cargo-audit.tgz
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  cargo-audit.tgz' | sha256sum --check
+          tar -xf cargo-audit.tgz "$tool/cargo-audit"
+          "$tool/cargo-audit" --version
+          echo "$RUNNER_TEMP/$tool" >> "$GITHUB_PATH"
       - run: cargo audit
